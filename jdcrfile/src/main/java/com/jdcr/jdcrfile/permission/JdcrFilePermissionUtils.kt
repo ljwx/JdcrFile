@@ -12,7 +12,10 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.jdcr.jdcrfile.util.JdcrFileLog
 import com.jdcr.jdcrpermission.JdcrPermission
-import com.jdcr.jdcrpermission.handler.JdcrOpenActionHandler
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import java.util.UUID
 
 object JdcrFilePermissionUtils {
 
@@ -52,16 +55,7 @@ object JdcrFilePermissionUtils {
     ) {
         if (hasMaxStoragePermission(context)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+：跳转到系统设置的 "所有文件访问权限" 页面
-            try {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                intent.data = Uri.parse("package:${context.packageName}")
-                JdcrOpenActionHandler(context, context.activityResultRegistry, intent, callback).start()
-            } catch (e: Exception) {
-                // 极少数魔改车机可能没有这个具体的页面，退级到通用所有文件管理页
-                val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                JdcrOpenActionHandler(context, context.activityResultRegistry, intent, callback).start()
-            }
+            openStorageSettings(context, callback)
         } else {
             // Android 10 及以下：直接申请传统权限
             val legacyPermissions = arrayOf(
@@ -74,4 +68,35 @@ object JdcrFilePermissionUtils {
         }
     }
 
+
+    private fun openStorageSettings(activity: FragmentActivity, callback: () -> Unit) {
+        val request = object : DefaultLifecycleObserver {
+            val launcher: androidx.activity.result.ActivityResultLauncher<Intent> =
+                activity.activityResultRegistry.register(
+                    "jdcr.storage.${UUID.randomUUID()}", ActivityResultContracts.StartActivityForResult()
+                ) {
+                    release()
+                    callback()
+                }
+
+            fun release() {
+                activity.lifecycle.removeObserver(this)
+                launcher.unregister()
+            }
+
+            override fun onDestroy(owner: LifecycleOwner) = release()
+        }
+        activity.lifecycle.addObserver(request)
+        try {
+            val uri = Uri.parse("package:${activity.packageName}")
+            try {
+                request.launcher.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri))
+            } catch (_: android.content.ActivityNotFoundException) {
+                request.launcher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } catch (e: Exception) {
+            request.release()
+            throw e
+        }
+    }
 }

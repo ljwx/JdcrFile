@@ -1,11 +1,11 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "com.jdcr.jdcrfile"
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         applicationId = "com.jdcr.jdcrfile"
@@ -36,6 +36,7 @@ android {
 }
 
 dependencies {
+    implementation("com.github.ljwx.JdcrCompose:jdcrpullrefresh:0.6.1-SNAPSHOT")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -54,6 +55,6 @@ dependencies {
     debugImplementation(libs.androidx.ui.test.manifest)
 
     implementation(project(":jdcrfile"))
-    implementation(jdcr.jdcr.database)
+    implementation("com.github.ljwx:JdcrDatabase:0.3.6-SNAPSHOT")
 
 }

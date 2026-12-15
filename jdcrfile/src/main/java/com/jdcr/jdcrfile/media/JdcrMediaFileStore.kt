@@ -3,57 +3,24 @@ package com.jdcr.jdcrfile.media
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
-import android.media.ExifInterface
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.ArrayDeque
-import java.util.Locale
-
-enum class JdcrMediaFileType {
-    VIDEO,
-    IMAGE,
-    AUDIO,
-}
-
-data class JdcrMediaFile(
-    val uri: String,
-    val name: String,
-    val sizeBytes: Long,
-    val suffix: String,
-    val mimeType: String,
-    val type: JdcrMediaFileType,
-    val createdAtMs: Long,
-    val modifiedAtMs: Long,
-    val durationMs: Long,
-    val width: Long,
-    val height: Long,
-    val rotation: Long,
-)
-
-data class JdcrRenameExtensionReport(
-    val inspected: Int,
-    val matched: Int,
-    val renamed: Int,
-    val failed: Int,
-)
 
 class JdcrMediaFileStore(context: Context) {
     private val appContext = context.applicationContext
     private val resolver = appContext.contentResolver
+    private val media = AndroidMediaReader(appContext)
 
     suspend fun readSelected(uriStrings: Collection<String>): List<JdcrMediaFile> =
         withContext(Dispatchers.IO) {
             uriStrings.distinct().mapNotNull { value ->
                 val uri = Uri.parse(value)
                 persistAccess(uri)
-                readMedia(uri)
+                media.read(uri)
             }
         }
 
@@ -68,7 +35,7 @@ class JdcrMediaFileStore(context: Context) {
         val batch = ArrayList<JdcrMediaFile>(batchSize)
         var discovered = 0
         walkDocuments(tree) { uri, _, _, _ ->
-            readMedia(uri)?.let { file ->
+            media.read(uri)?.let { file ->
                 batch += file
                 discovered++
                 if (batch.size == batchSize) {
@@ -172,100 +139,11 @@ class JdcrMediaFileStore(context: Context) {
         }
     }
 
-    private fun readMedia(uri: Uri): JdcrMediaFile? {
-        var name = uri.lastPathSegment ?: "unknown"
-        var size = 0L
-        var modifiedAt = 0L
-        resolver.query(uri, SELECTED_PROJECTION, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let {
-                    name = cursor.getString(it) ?: name
-                }
-                cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }?.let {
-                    size = cursor.getLong(it)
-                }
-                cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                    .takeIf { it >= 0 && !cursor.isNull(it) }
-                    ?.let { modifiedAt = cursor.getLong(it) }
-            }
-        }
-        val mime = resolver.getType(uri).takeUnless { it.isNullOrBlank() || it == BINARY_MIME }
-            ?: mimeFromName(name)
-        val type = mediaTypeOf(mime) ?: return null
-        val embedded = readEmbeddedMetadata(uri, type)
-        val createdAt = embedded.createdAtMs.takeIf { it > 0L }
-            ?: modifiedAt.takeIf { it > 0L }
-            ?: System.currentTimeMillis()
-        return JdcrMediaFile(
-            uri = uri.toString(),
-            name = name,
-            sizeBytes = size,
-            suffix = name.substringAfterLast('.', "").lowercase(),
-            mimeType = mime,
-            type = type,
-            createdAtMs = createdAt,
-            modifiedAtMs = modifiedAt,
-            durationMs = embedded.durationMs,
-            width = embedded.width,
-            height = embedded.height,
-            rotation = embedded.rotation,
-        )
-    }
-
-    private fun readEmbeddedMetadata(uri: Uri, type: JdcrMediaFileType): EmbeddedMetadata = runCatching {
-        when (type) {
-            JdcrMediaFileType.IMAGE -> readImageMetadata(uri)
-            JdcrMediaFileType.VIDEO, JdcrMediaFileType.AUDIO -> readAvMetadata(uri)
-        }
-    }.getOrDefault(EmbeddedMetadata())
-
-    private fun readImageMetadata(uri: Uri): EmbeddedMetadata {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        val exif = resolver.openInputStream(uri)?.use(::ExifInterface)
-        return EmbeddedMetadata(
-            createdAtMs = exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.let(::parseMediaDate) ?: 0L,
-            width = bounds.outWidth.coerceAtLeast(0).toLong(),
-            height = bounds.outHeight.coerceAtLeast(0).toLong(),
-            rotation = orientationToDegrees(exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) ?: 1),
-        )
-    }
-
-    private fun readAvMetadata(uri: Uri): EmbeddedMetadata {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(appContext, uri)
-            EmbeddedMetadata(
-                createdAtMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
-                    ?.let(::parseMediaDate) ?: 0L,
-                durationMs = retriever.longMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION),
-                width = retriever.longMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
-                height = retriever.longMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
-                rotation = retriever.longMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 360L,
-            )
-        } finally {
-            retriever.release()
-        }
-    }
-
-    private data class EmbeddedMetadata(
-        val createdAtMs: Long = 0L,
-        val durationMs: Long = 0L,
-        val width: Long = 0L,
-        val height: Long = 0L,
-        val rotation: Long = 0L,
-    )
-
     private companion object {
         const val DEFAULT_BATCH_SIZE = 50
         const val PROGRESS_INTERVAL = 50
         const val BINARY_MIME = "application/octet-stream"
 
-        val SELECTED_PROJECTION = arrayOf(
-            OpenableColumns.DISPLAY_NAME,
-            OpenableColumns.SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
         val DOCUMENT_PROJECTION = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -275,49 +153,5 @@ class JdcrMediaFileStore(context: Context) {
 
         fun normalizeExtension(value: String): String = value.trim().trimStart('.').lowercase()
 
-        fun MediaMetadataRetriever.longMetadata(key: Int): Long =
-            extractMetadata(key)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-
-        fun mediaTypeOf(mime: String): JdcrMediaFileType? = when {
-            mime.startsWith("video/") -> JdcrMediaFileType.VIDEO
-            mime.startsWith("image/") -> JdcrMediaFileType.IMAGE
-            mime.startsWith("audio/") -> JdcrMediaFileType.AUDIO
-            else -> null
-        }
-
-        fun mimeFromName(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "webp" -> "image/webp"
-            "gif" -> "image/gif"
-            "mp4", "m4v", "vdat" -> "video/mp4"
-            "mkv" -> "video/x-matroska"
-            "webm" -> "video/webm"
-            "mov" -> "video/quicktime"
-            "mp3" -> "audio/mpeg"
-            "m4a", "aac" -> "audio/aac"
-            "wav" -> "audio/wav"
-            "ogg" -> "audio/ogg"
-            else -> BINARY_MIME
-        }
-
-        fun orientationToDegrees(orientation: Int): Long = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90L
-            ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180L
-            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270L
-            else -> 0L
-        }
-
-        fun parseMediaDate(value: String): Long {
-            val formats = listOf(
-                "yyyy:MM:dd HH:mm:ss",
-                "yyyyMMdd'T'HHmmss.SSSX",
-                "yyyyMMdd'T'HHmmssX",
-                "yyyy-MM-dd'T'HH:mm:ss.SSSX",
-            )
-            return formats.firstNotNullOfOrNull { pattern ->
-                runCatching { SimpleDateFormat(pattern, Locale.US).parse(value)?.time }.getOrNull()
-            } ?: 0L
-        }
     }
 }

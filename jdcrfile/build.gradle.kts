@@ -1,12 +1,12 @@
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.android)
     `maven-publish`
 }
 
 android {
-    namespace = "com.jdcr.jdcrfile"
-    compileSdk = 35
+    publishing { singleVariant("release") }
+    namespace = "com.jdcr.jdcrfile.sdk"
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         minSdk = 24
@@ -28,14 +28,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
-    }
 }
 
 dependencies {
-    api(jdcr.jdcr.log)
-    api(jdcr.jdcr.permission)
+    api(project(":file-core"))
+    api("com.github.ljwx.jdcrlog:jdcrlog-android:1.3.5-SNAPSHOT")
+    api("com.github.ljwx:JdcrPermissions:1.0.1")
     testImplementation(libs.junit)
 }
 
@@ -44,9 +42,9 @@ afterEvaluate {
         publications {
             create<MavenPublication>("release") {
                 from(components["release"])
-                groupId = "com.github.jdcr"
+                groupId = providers.gradleProperty("group").getOrElse("com.github.jdcr")
                 artifactId = "JdcrFile"
-                version = "0.3.0-SNAPSHOT"
+                version = providers.gradleProperty("version").getOrElse("0.3.0-SNAPSHOT")
             }
         }
     }
