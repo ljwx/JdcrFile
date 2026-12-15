@@ -32,8 +32,11 @@ class JdcrFiles(private val fs: FileSystem = FileSystem.SYSTEM) {
         it.readByteArray()
     }
 
-    suspend fun sha256(path: Path): String = withContext(Dispatchers.IO) {
-        fs.source(path).use { source ->
+    suspend fun sha256(path: Path): String = sha256 { fs.source(path) }
+
+    /** Opens the source on IO, closes it on every exit and checks cancellation between chunks. */
+    suspend fun sha256(open: () -> Source): String = withContext(Dispatchers.IO) {
+        open().use { source ->
             val hash = HashingSink.sha256(blackholeSink())
             hash.use { source.transfer(it) }
             hash.hash.hex()
