@@ -78,8 +78,13 @@ class JdcrFiles(private val fs: FileSystem = FileSystem.SYSTEM) {
             ensureActive()
             fs.atomicMove(temp, to)
             count
-        } finally {
-            fs.delete(temp)
+        } catch (failure: Throwable) {
+            try {
+                fs.delete(temp)
+            } catch (cleanup: Throwable) {
+                failure.addSuppressed(cleanup)
+            }
+            throw failure
         }
     }
 

@@ -7,6 +7,36 @@ import okio.Path.Companion.toOkioPath
 import java.nio.file.Files
 
 class FilesTest {
+    @Test fun cleanupFailurePreservesOriginalErrorAndCancellation() = runBlocking {
+        // 协程调试模式可能重建异常堆栈，把原始异常保留在 cause 中。
+        fun cleanupError(error: Throwable) = generateSequence(error) { it.cause }
+            .flatMap { it.suppressedExceptions }
+            .single()
+        val root = Files.createTempDirectory("jdcr-cleanup").toOkioPath()
+        val target = root / "out"
+        val files = JdcrFiles(object : ForwardingFileSystem(FileSystem.SYSTEM) {
+            override fun delete(path: Path, mustExist: Boolean) {
+                throw IOException("cleanup failed")
+            }
+        })
+        try {
+            assertEquals(1L, files.write(target, byteArrayOf(1)))
+            val failure = assertFailsWith<IllegalArgumentException> {
+                files.importFile(target, sha256 = "bad") { Buffer().writeByte(2) }
+            }
+            assertIs<IOException>(cleanupError(failure))
+            val cancelled = assertFailsWith<CancellationException> {
+                files.importFile(target, progress = { throw CancellationException("stop") }) {
+                    Buffer().writeByte(3)
+                }
+            }
+            assertIs<IOException>(cleanupError(cancelled))
+            assertContentEquals(byteArrayOf(1), files.read(target))
+        } finally {
+            FileSystem.SYSTEM.deleteRecursively(root)
+        }
+    }
+
     @Test fun progressFailureDoesNotCommit() = runBlocking {
         val root = Files.createTempDirectory("progress").toOkioPath()
         val target = root / "out"

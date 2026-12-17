@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.ArrayDeque
@@ -18,6 +20,7 @@ class JdcrMediaFileStore(context: Context) {
     suspend fun readSelected(uriStrings: Collection<String>): List<JdcrMediaFile> =
         withContext(Dispatchers.IO) {
             uriStrings.distinct().mapNotNull { value ->
+                ensureActive()
                 val uri = Uri.parse(value)
                 persistAccess(uri)
                 media.read(uri)
@@ -107,10 +110,12 @@ class JdcrMediaFileStore(context: Context) {
         tree: Uri,
         onDocument: suspend (uri: Uri, name: String, mimeType: String, flags: Int) -> Unit,
     ) {
+        val context = currentCoroutineContext()
         val pending = ArrayDeque<String>()
         val visited = mutableSetOf<String>()
         pending += DocumentsContract.getTreeDocumentId(tree)
         while (pending.isNotEmpty()) {
+            context.ensureActive()
             val documentId = pending.removeFirst()
             if (!visited.add(documentId)) continue
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
@@ -120,6 +125,7 @@ class JdcrMediaFileStore(context: Context) {
                 val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val flagsIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS)
                 while (cursor.moveToNext()) {
+                    context.ensureActive()
                     val id = cursor.getString(idIndex)
                     val mime = cursor.getString(mimeIndex) ?: BINARY_MIME
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
