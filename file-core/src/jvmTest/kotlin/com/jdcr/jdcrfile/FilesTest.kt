@@ -7,6 +7,38 @@ import okio.Path.Companion.toOkioPath
 import java.nio.file.Files
 
 class FilesTest {
+    @Test fun resultDistinguishesMissingMetadataFromReadAndImportFailure() = runBlocking {
+        val root = Files.createTempDirectory("jdcr-result").toOkioPath()
+        val path = root / "target"
+        val files = JdcrFiles()
+        try {
+            assertNull(files.result { info(path) }.getOrThrow())
+            assertIs<IOException>(files.result { read(path) }.exceptionOrNull())
+            assertFailsWith<IOException> { files.read(path) }
+            assertEquals(1L, files.result { write(path, byteArrayOf(1)) }.getOrThrow())
+            val failed = files.result {
+                importFile(path, progress = { error("progress failed") }) { Buffer().writeByte(2) }
+            }
+            assertIs<IllegalStateException>(failed.exceptionOrNull())
+            assertContentEquals(byteArrayOf(1), files.result { read(path) }.getOrThrow())
+            assertEquals(listOf(path), files.list(root))
+        } finally {
+            FileSystem.SYSTEM.deleteRecursively(root)
+        }
+    }
+
+    @Test fun resultDoesNotSwallowCancellationOrFatalFailure() = runBlocking {
+        val files = JdcrFiles()
+        assertFailsWith<CancellationException> {
+            files.result { sha256 { throw CancellationException("cancel") } }
+        }
+        assertFailsWith<AssertionError> {
+            files.result { sha256 { throw AssertionError("fatal") } }
+        }
+        Unit
+    }
+
+
     @Test fun cleanupFailurePreservesOriginalErrorAndCancellation() = runBlocking {
         // 协程调试模式可能重建异常堆栈，把原始异常保留在 cause 中。
         fun cleanupError(error: Throwable) = generateSequence(error) { it.cause }

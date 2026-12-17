@@ -3,6 +3,7 @@ package com.jdcr.jdcrfile.media
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.ArrayDeque
 
 class JdcrMediaFileStore(context: Context) {
@@ -27,6 +29,7 @@ class JdcrMediaFileStore(context: Context) {
             }
         }
 
+    /** 目录查询无结果游标时抛出 IOException，已回调的批次仍有效。 */
     suspend fun scanTree(
         treeUri: String,
         batchSize: Int = DEFAULT_BATCH_SIZE,
@@ -66,6 +69,7 @@ class JdcrMediaFileStore(context: Context) {
         }
     }
 
+    /** 目录查询无结果游标时抛出 IOException，已完成的改名不会回滚。 */
     suspend fun renameExtension(
         treeUri: String,
         fromExtension: String,
@@ -110,37 +114,15 @@ class JdcrMediaFileStore(context: Context) {
         tree: Uri,
         onDocument: suspend (uri: Uri, name: String, mimeType: String, flags: Int) -> Unit,
     ) {
-        val context = currentCoroutineContext()
-        val pending = ArrayDeque<String>()
-        val visited = mutableSetOf<String>()
-        pending += DocumentsContract.getTreeDocumentId(tree)
-        while (pending.isNotEmpty()) {
-            context.ensureActive()
-            val documentId = pending.removeFirst()
-            if (!visited.add(documentId)) continue
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
-            resolver.query(childrenUri, DOCUMENT_PROJECTION, null, null, null)?.use { cursor ->
-                val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val flagsIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS)
-                while (cursor.moveToNext()) {
-                    context.ensureActive()
-                    val id = cursor.getString(idIndex)
-                    val mime = cursor.getString(mimeIndex) ?: BINARY_MIME
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        pending += id
-                    } else {
-                        DocumentsContract.buildDocumentUriUsingTree(tree, id)?.let { uri ->
-                            onDocument(
-                                uri,
-                                cursor.getString(nameIndex) ?: id.substringAfterLast('/'),
-                                mime,
-                                if (cursor.isNull(flagsIndex)) 0 else cursor.getInt(flagsIndex),
-                            )
-                        }
-                    }
-                }
+        walkDocumentTree(
+            rootId = DocumentsContract.getTreeDocumentId(tree),
+            queryChildren = { documentId ->
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
+                resolver.query(childrenUri, DOCUMENT_PROJECTION, null, null, null)
+            },
+        ) { id, name, mime, flags ->
+            DocumentsContract.buildDocumentUriUsingTree(tree, id)?.let { uri ->
+                onDocument(uri, name, mime, flags)
             }
         }
     }
@@ -148,7 +130,6 @@ class JdcrMediaFileStore(context: Context) {
     private companion object {
         const val DEFAULT_BATCH_SIZE = 50
         const val PROGRESS_INTERVAL = 50
-        const val BINARY_MIME = "application/octet-stream"
 
         val DOCUMENT_PROJECTION = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -158,6 +139,46 @@ class JdcrMediaFileStore(context: Context) {
         )
 
         fun normalizeExtension(value: String): String = value.trim().trimStart('.').lowercase()
+    }
+}
 
+internal suspend fun walkDocumentTree(
+    rootId: String,
+    queryChildren: (String) -> Cursor?,
+    onDocument: suspend (id: String, name: String, mimeType: String, flags: Int) -> Unit,
+) {
+    val context = currentCoroutineContext()
+    val pending = ArrayDeque<String>()
+    val visited = mutableSetOf<String>()
+    pending += rootId
+    while (pending.isNotEmpty()) {
+        context.ensureActive()
+        val documentId = pending.removeFirst()
+        if (!visited.add(documentId)) continue
+        val children = queryChildren(documentId) ?: run {
+            context.ensureActive()
+            throw IOException("无法读取目录内容")
+        }
+        children.use { cursor ->
+            val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val flagsIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS)
+            while (cursor.moveToNext()) {
+                context.ensureActive()
+                val id = cursor.getString(idIndex)
+                val mime = cursor.getString(mimeIndex) ?: "application/octet-stream"
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    pending += id
+                } else {
+                    onDocument(
+                        id,
+                        cursor.getString(nameIndex) ?: id.substringAfterLast('/'),
+                        mime,
+                        if (cursor.isNull(flagsIndex)) 0 else cursor.getInt(flagsIndex),
+                    )
+                }
+            }
+        }
     }
 }

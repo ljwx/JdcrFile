@@ -17,6 +17,16 @@ internal fun assetName(name: String): String {
 
 /** 路径由宿主授权，所有大文件操作均分块执行。 */
 class JdcrFiles(private val fs: FileSystem = FileSystem.SYSTEM) {
+    /** 例：files.result { read(path) }。保留操作的 IO 调度，失败不回滚此前已完成的文件操作。 */
+    suspend fun <T> result(operation: suspend JdcrFiles.() -> T): Result<T> = try {
+        Result.success(operation())
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (failure: Exception) {
+        currentCoroutineContext().ensureActive()
+        Result.failure(failure)
+    }
+
     suspend fun list(directory: Path) = withContext(Dispatchers.IO) { fs.list(directory) }
     suspend fun info(path: Path) = withContext(Dispatchers.IO) { fs.metadataOrNull(path) }
     suspend fun delete(path: Path) = withContext(Dispatchers.IO) { fs.delete(path, mustExist = true) }
@@ -81,7 +91,11 @@ class JdcrFiles(private val fs: FileSystem = FileSystem.SYSTEM) {
         } catch (failure: Throwable) {
             try {
                 fs.delete(temp)
-            } catch (cleanup: Throwable) {
+            } catch (cleanup: Exception) {
+                if (cleanup is CancellationException && failure is Exception && failure !is CancellationException) {
+                    cleanup.addSuppressed(failure)
+                    throw cleanup
+                }
                 failure.addSuppressed(cleanup)
             }
             throw failure
