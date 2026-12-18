@@ -108,6 +108,24 @@ class FilesTest {
         }
     }
 
+    @Test fun moveFailureAfterFullWriteKeepsOldFileAndRemovesPartial() = runBlocking {
+        val root = Files.createTempDirectory("jdcr-move").toOkioPath()
+        val target = root / "a"
+        val files = JdcrFiles(object : ForwardingFileSystem(FileSystem.SYSTEM) {
+            override fun atomicMove(source: Path, target: Path) {
+                throw IOException("无法替换")
+            }
+        })
+        try {
+            JdcrFiles().write(target, byteArrayOf(7))
+            assertIs<IOException>(files.result { write(target, byteArrayOf(9)) }.exceptionOrNull())
+            assertContentEquals(byteArrayOf(7), files.read(target))
+            assertEquals(listOf(target), files.list(root))
+        } finally {
+            FileSystem.SYSTEM.deleteRecursively(root)
+        }
+    }
+
     @Test fun cancelCopyPreservesDestination() = runBlocking {
         val root = Files.createTempDirectory("jdcr-cancel").toOkioPath()
         val target = root / "original"
