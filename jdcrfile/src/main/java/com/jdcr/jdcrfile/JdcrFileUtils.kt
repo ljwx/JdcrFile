@@ -7,36 +7,19 @@ import java.io.File
 
 object JdcrFileUtils {
 
-    /**
-     * 获取外置存储根目录
-     *
-     * @return /storage/emulated/0
-     */
-    fun getExternalStorageDir(): String {
-        return Environment.getExternalStorageDirectory().absolutePath
-    }
+    /** 传统存储路径不代表当前应用拥有读写权限。 */
+    fun getExternalStorageDir(): String = Environment.getExternalStorageDirectory().absolutePath
 
-    /**
-     * 获取外置存储App文件目录
-     *
-     * @return /storage/emulated/0/Android/data/com.jdcr.jdcrfile/files
-     */
+    /** 仅统计系统返回的非空目录，不记录路径。 */
     fun getExternalFile(context: Context) {
-        context.getExternalFilesDirs(null).forEach {
-            JdcrFileLog.i("外部文件位置:" + it.path)
-        }
+        val count = context.getExternalFilesDirs(null).count { it != null }
+        JdcrFileLog.i("应用外部目录数：$count")
     }
 
-    fun getSystemCameraPath(): String {
-        return getExternalStorageDir() + "/DCIM" + "/Camera"
-    }
+    fun getSystemCameraPath(): String = "${getExternalStorageDir()}/DCIM/Camera"
 
     fun test() {
-        val dir = getSystemCameraPath()
-        val file = File(dir)
-        file.listFiles()?.forEach {
-            JdcrFileLog.i("媒体:"+it.name)
-        }
+        val count = File(getSystemCameraPath()).list()?.size
+        JdcrFileLog.i(if (count == null) "无法列出相机目录" else "相机目录条目数：$count")
     }
-
 }

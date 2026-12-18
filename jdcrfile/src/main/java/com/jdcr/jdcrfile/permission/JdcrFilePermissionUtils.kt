@@ -10,7 +10,6 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.jdcr.jdcrfile.util.JdcrFileLog
 import com.jdcr.jdcrpermission.JdcrPermission
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -26,7 +25,6 @@ object JdcrFilePermissionUtils {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android 11 (API 30) 及以上，检查是否拥有 "所有文件访问" 权限
             Environment.isExternalStorageManager()
-                .apply { JdcrFileLog.i("是否有所有文件权限:$this") }
         } else {
             // Android 10 及以下，检查传统读写权限
             val read = ContextCompat.checkSelfPermission(
@@ -37,18 +35,11 @@ object JdcrFilePermissionUtils {
                 context,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             )
-            (read == PackageManager.PERMISSION_GRANTED && write == PackageManager.PERMISSION_GRANTED).apply {
-                JdcrFileLog.i(
-                    "是否有读写文件权限:$this"
-                )
-            }
+            read == PackageManager.PERMISSION_GRANTED && write == PackageManager.PERMISSION_GRANTED
         }
     }
 
-    /**
-     * 发起最高权限请求
-     * 注意：这里需要你传入处理回调的 Launcher，或者在 Activity 中直接调用
-     */
+    /** 已有权限直接返回。申请结束后需重新检查权限，回调不代表授权成功。 */
     fun requestMaxStoragePermission(
         context: FragmentActivity,
         callback: () -> Unit
@@ -67,7 +58,6 @@ object JdcrFilePermissionUtils {
             }
         }
     }
-
 
     private fun openStorageSettings(activity: FragmentActivity, callback: () -> Unit) {
         val request = object : DefaultLifecycleObserver {

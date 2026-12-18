@@ -44,7 +44,7 @@ class JdcrFiles(private val fs: FileSystem = FileSystem.SYSTEM) {
 
     suspend fun sha256(path: Path): String = sha256 { fs.source(path) }
 
-    /** Opens the source on IO, closes it on every exit and checks cancellation between chunks. */
+    /** 在 IO 线程打开并确保关闭，分块间检查取消。 */
     suspend fun sha256(open: () -> Source): String = withContext(Dispatchers.IO) {
         open().use { source ->
             val hash = HashingSink.sha256(blackholeSink())
