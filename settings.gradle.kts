@@ -22,6 +22,9 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
+        maven(providers.gradleProperty("jdcrRepo").getOrElse("../JdcrDependencies/sdk-repo")) {
+            content { includeGroupAndSubgroups("com.github.ljwx") }
+        }
         maven("https://maven.aliyun.com/repository/google") {
             name = "AliyunGoogle"
             mavenContent {

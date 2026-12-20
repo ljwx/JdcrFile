@@ -40,8 +40,8 @@ class JdcrMediaFileStore(context: Context) {
         persistAccess(tree)
         val batch = ArrayList<JdcrMediaFile>(batchSize)
         var discovered = 0
-        walkDocuments(tree) { uri, _, _, _ ->
-            media.read(uri)?.let { file ->
+        walkDocuments(tree, SCAN_PROJECTION) { uri, document ->
+            media.read(uri, document)?.let { file ->
                 batch += file
                 discovered++
                 if (batch.size == batchSize) {
@@ -81,25 +81,25 @@ class JdcrMediaFileStore(context: Context) {
         require(sourceExtension.isNotBlank() && targetExtension.isNotBlank()) { "文件后缀不能为空" }
         val tree = Uri.parse(treeUri)
         persistAccess(tree)
-        var inspected = 0
+        val progress = RenameProgress(onProgress)
         var matched = 0
         var renamed = 0
         var failed = 0
-        walkDocuments(tree) { uri, name, _, flags ->
-            inspected++
+        walkDocuments(tree, DOCUMENT_PROJECTION) { uri, document ->
+            val name = document.name ?: document.id.substringAfterLast('/')
             if (name.substringAfterLast('.', "").equals(sourceExtension, ignoreCase = true)) {
                 matched++
                 val targetName = "${name.substringBeforeLast('.')}.$targetExtension"
-                val supportsRename = flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0
+                val supportsRename = document.flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME != 0
                 val succeeded = supportsRename && runCatching {
                     DocumentsContract.renameDocument(resolver, uri, targetName) != null
                 }.getOrDefault(false)
                 if (succeeded) renamed++ else failed++
             }
-            if (inspected % PROGRESS_INTERVAL == 0) onProgress(inspected)
+            progress.advance()
         }
-        onProgress(inspected)
-        JdcrRenameExtensionReport(inspected, matched, renamed, failed)
+        progress.finish()
+        JdcrRenameExtensionReport(progress.inspected, matched, renamed, failed)
     }
 
     fun persistAccess(uri: Uri): Boolean = runCatching {
@@ -112,24 +112,30 @@ class JdcrMediaFileStore(context: Context) {
 
     private suspend fun walkDocuments(
         tree: Uri,
-        onDocument: suspend (uri: Uri, name: String, mimeType: String, flags: Int) -> Unit,
+        projection: Array<String>,
+        onDocument: suspend (uri: Uri, document: DocumentRow) -> Unit,
     ) {
         walkDocumentTree(
             rootId = DocumentsContract.getTreeDocumentId(tree),
             queryChildren = { documentId ->
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
-                resolver.query(childrenUri, DOCUMENT_PROJECTION, null, null, null)
+                try {
+                    resolver.query(childrenUri, projection, null, null, null)
+                } catch (invalid: IllegalArgumentException) {
+                    // 部分提供方会拒绝扩展投影，保留原有目录查询作为兼容路径。
+                    if (projection === DOCUMENT_PROJECTION) throw invalid
+                    resolver.query(childrenUri, DOCUMENT_PROJECTION, null, null, null)
+                }
             },
-        ) { id, name, mime, flags ->
-            DocumentsContract.buildDocumentUriUsingTree(tree, id)?.let { uri ->
-                onDocument(uri, name, mime, flags)
+        ) { document ->
+            DocumentsContract.buildDocumentUriUsingTree(tree, document.id)?.let { uri ->
+                onDocument(uri, document)
             }
         }
     }
 
     private companion object {
         const val DEFAULT_BATCH_SIZE = 50
-        const val PROGRESS_INTERVAL = 50
 
         val DOCUMENT_PROJECTION = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -138,14 +144,49 @@ class JdcrMediaFileStore(context: Context) {
             DocumentsContract.Document.COLUMN_FLAGS,
         )
 
+        val SCAN_PROJECTION = DOCUMENT_PROJECTION + arrayOf(
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+
         fun normalizeExtension(value: String): String = value.trim().trimStart('.').lowercase()
     }
 }
 
+internal class RenameProgress(private val emit: suspend (Int) -> Unit) {
+    var inspected = 0
+        private set
+
+    suspend fun advance() {
+        inspected++
+        if (inspected % INTERVAL == 0) emit(inspected)
+    }
+
+    suspend fun finish() {
+        if (inspected == 0 || inspected % INTERVAL != 0) emit(inspected)
+    }
+
+    private companion object {
+        const val INTERVAL = 50
+    }
+}
+
+internal data class DocumentRow(
+    val id: String,
+    val name: String?,
+    val mimeType: String?,
+    val flags: Int,
+    val size: Long?,
+    val modifiedAt: Long?,
+)
+
+internal fun Cursor.optionalLong(index: Int): Long? =
+    if (index < 0 || isNull(index)) null else getLong(index).takeIf { it >= 0 }
+
 internal suspend fun walkDocumentTree(
     rootId: String,
     queryChildren: (String) -> Cursor?,
-    onDocument: suspend (id: String, name: String, mimeType: String, flags: Int) -> Unit,
+    onDocument: suspend (DocumentRow) -> Unit,
 ) {
     val context = currentCoroutineContext()
     val pending = ArrayDeque<String>()
@@ -161,21 +202,27 @@ internal suspend fun walkDocumentTree(
         }
         children.use { cursor ->
             val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val flagsIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS)
+            val flagsIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+            val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
             while (cursor.moveToNext()) {
                 context.ensureActive()
                 val id = cursor.getString(idIndex)
-                val mime = cursor.getString(mimeIndex) ?: "application/octet-stream"
+                val mime = cursor.getString(mimeIndex)
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                     pending += id
                 } else {
                     onDocument(
-                        id,
-                        cursor.getString(nameIndex) ?: id.substringAfterLast('/'),
-                        mime,
-                        if (cursor.isNull(flagsIndex)) 0 else cursor.getInt(flagsIndex),
+                        DocumentRow(
+                            id = id,
+                            name = if (nameIndex < 0) null else cursor.getString(nameIndex)?.takeIf { it.isNotBlank() },
+                            mimeType = mime,
+                            flags = if (flagsIndex < 0 || cursor.isNull(flagsIndex)) 0 else cursor.getInt(flagsIndex),
+                            size = cursor.optionalLong(sizeIndex),
+                            modifiedAt = cursor.optionalLong(modifiedIndex),
+                        ),
                     )
                 }
             }

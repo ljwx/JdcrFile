@@ -1,6 +1,7 @@
 package com.jdcr.jdcrfile.permission
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,10 +9,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.jdcr.jdcrpermission.JdcrPermission
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import java.util.UUID
@@ -46,28 +48,38 @@ object JdcrFilePermissionUtils {
     ) {
         if (hasMaxStoragePermission(context)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            openStorageSettings(context, callback)
-        } else {
-            // Android 10 及以下：直接申请传统权限
-            val legacyPermissions = arrayOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            val uri = Uri.parse("package:${context.packageName}")
+            launchRequest(
+                context,
+                ActivityResultContracts.StartActivityForResult(),
+                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri),
+                callback,
+                fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
             )
-            JdcrPermission.Companion.with(context).permissions(legacyPermissions.toList()).request {
-                callback()
-            }
+        } else {
+            launchRequest(
+                context,
+                ActivityResultContracts.RequestMultiplePermissions(),
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                callback,
+            )
         }
     }
 
-    private fun openStorageSettings(activity: FragmentActivity, callback: () -> Unit) {
+    private fun <I : Any, O> launchRequest(
+        activity: FragmentActivity,
+        contract: ActivityResultContract<I, O>,
+        input: I,
+        callback: () -> Unit,
+        fallback: I? = null,
+    ) {
         val request = object : DefaultLifecycleObserver {
-            val launcher: androidx.activity.result.ActivityResultLauncher<Intent> =
-                activity.activityResultRegistry.register(
-                    "jdcr.storage.${UUID.randomUUID()}", ActivityResultContracts.StartActivityForResult()
-                ) {
-                    release()
-                    callback()
-                }
+            val launcher: ActivityResultLauncher<I> = activity.activityResultRegistry.register(
+                "jdcr.storage.${UUID.randomUUID()}", contract,
+            ) {
+                release()
+                callback()
+            }
 
             fun release() {
                 activity.lifecycle.removeObserver(this)
@@ -78,15 +90,14 @@ object JdcrFilePermissionUtils {
         }
         activity.lifecycle.addObserver(request)
         try {
-            val uri = Uri.parse("package:${activity.packageName}")
             try {
-                request.launcher.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri))
-            } catch (_: android.content.ActivityNotFoundException) {
-                request.launcher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                request.launcher.launch(input)
+            } catch (missing: ActivityNotFoundException) {
+                request.launcher.launch(fallback ?: throw missing)
             }
-        } catch (e: Exception) {
+        } catch (failure: Exception) {
             request.release()
-            throw e
+            throw failure
         }
     }
 }

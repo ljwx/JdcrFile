@@ -1,6 +1,7 @@
 package com.jdcr.jdcrfile.media
 
 import android.content.Context
+import android.database.Cursor
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
@@ -13,24 +14,15 @@ import java.util.Locale
 internal class AndroidMediaReader(private val appContext: Context) {
     private val resolver = appContext.contentResolver
 
-    fun read(uri: Uri): JdcrMediaFile? {
-        var name = uri.lastPathSegment ?: "unknown"
-        var size = 0L
-        var modifiedAt = 0L
-        resolver.query(uri, SELECTED_PROJECTION, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let {
-                    name = cursor.getString(it) ?: name
-                }
-                cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }?.let {
-                    size = cursor.getLong(it)
-                }
-                cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                    .takeIf { it >= 0 && !cursor.isNull(it) }
-                    ?.let { modifiedAt = cursor.getLong(it) }
-            }
-        }
-        val (mime, type) = mediaFormat(name, resolver.getType(uri)) ?: return null
+    fun read(uri: Uri, document: DocumentRow? = null): JdcrMediaFile? {
+        val info = resolveMediaInfo(
+            document,
+            fallbackName = uri.lastPathSegment ?: "unknown",
+            queryFile = { resolver.query(uri, SELECTED_PROJECTION, null, null, null) },
+            queryType = { resolver.getType(uri) },
+        ) ?: return null
+        val (name, size, modifiedAt, format) = info
+        val (mime, type) = format
         val embedded = readEmbeddedMetadata(uri, type)
         val createdAt = embedded.createdAtMs.takeIf { it > 0L }
             ?: modifiedAt.takeIf { it > 0L }
@@ -124,3 +116,48 @@ internal class AndroidMediaReader(private val appContext: Context) {
         }
     }
 }
+
+internal data class MediaInfo(
+    val name: String,
+    val size: Long,
+    val modifiedAt: Long,
+    val format: MediaFormat,
+)
+
+/** 目录行已给出的列优先，缺少的列共用一次单文件查询。直接选取文件时没有目录行。 */
+internal fun resolveMediaInfo(
+    document: DocumentRow?,
+    fallbackName: String,
+    queryFile: () -> Cursor?,
+    queryType: () -> String?,
+): MediaInfo? {
+    var name = document?.name
+    var size = document?.size
+    var modifiedAt = document?.modifiedAt
+    val mime = document?.mimeType.specificMime() ?: queryType().specificMime()
+    // 名称或类型足以判断时，尽早排除非媒体文件。
+    val knownFormat = if (name != null || mime != null) {
+        mediaFormat(name.orEmpty(), mime) ?: return null
+    } else null
+
+    if (name == null || size == null || modifiedAt == null) {
+        queryFile()?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                if (name == null) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) name = cursor.getString(index)?.takeIf { it.isNotBlank() }
+                }
+                size = size ?: cursor.optionalLong(cursor.getColumnIndex(OpenableColumns.SIZE))
+                modifiedAt = modifiedAt ?: cursor.optionalLong(
+                    cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                )
+            }
+        }
+    }
+    val fileName = name ?: fallbackName
+    val format = knownFormat ?: mediaFormat(fileName, mime) ?: return null
+    return MediaInfo(fileName, size ?: 0L, modifiedAt ?: 0L, format)
+}
+
+private fun String?.specificMime(): String? =
+    takeUnless { it.isNullOrBlank() || it == "application/octet-stream" || it == "*/*" }

@@ -36,7 +36,7 @@ android {
 }
 
 dependencies {
-    implementation("com.github.ljwx.JdcrCompose:jdcrpullrefresh:0.6.1-SNAPSHOT")
+    implementation(libs.jdcr.refresh)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -55,6 +55,7 @@ dependencies {
     debugImplementation(libs.androidx.ui.test.manifest)
 
     implementation(project(":jdcrfile"))
-    implementation("com.github.ljwx:JdcrDatabase:0.3.6-SNAPSHOT")
+    implementation(libs.jdcr.database)
+    implementation(libs.jdcr.log)
 
 }

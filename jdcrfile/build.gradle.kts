@@ -4,7 +4,9 @@ plugins {
 }
 
 android {
-    publishing { singleVariant("release") }
+    publishing {
+        singleVariant("release") { withSourcesJar() }
+    }
     namespace = "com.jdcr.jdcrfile.sdk"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
 
@@ -32,8 +34,8 @@ android {
 
 dependencies {
     api(project(":file-core"))
-    api("com.github.ljwx.jdcrlog:jdcrlog-android:1.3.5-SNAPSHOT")
-    api("com.github.ljwx:JdcrPermissions:1.0.1")
+    api("androidx.fragment:fragment:1.5.4")
+    implementation(libs.jdcr.log)
     testImplementation(libs.junit)
 }
 

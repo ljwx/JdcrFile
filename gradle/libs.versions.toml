@@ -1,4 +1,5 @@
 [versions]
+jdcrSdk = "2026.12.20.1"
 agp = "9.3.1"
 kotlin = "2.4.21"
 coreKtx = "1.18.0"
@@ -11,6 +12,9 @@ composeBom = "2025.11.01"
 coroutines = "1.11.0"
 
 [libraries]
+jdcr-database = { module = "com.github.ljwx.JdcrDatabase:database", version.ref = "jdcrSdk" }
+jdcr-log = { module = "com.github.ljwx.jdcrlog:jdcrlog", version.ref = "jdcrSdk" }
+jdcr-refresh = { module = "com.github.ljwx.JdcrCompose:jdcrpullrefresh", version.ref = "jdcrSdk" }
 androidx-appcompat = { module = "androidx.appcompat:appcompat", version = "1.6.1" }
 coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
